@@ -1,0 +1,15 @@
+[package]
+name = "ts-preload"
+description = "LD_PRELOAD library for timeshell time interception"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "timeshell"
+crate-type = ["cdylib"]
+
+[dependencies]
+ts-common = { path = "../ts-common" }
+libc = { workspace = true }
+memmap2 = { workspace = true }
