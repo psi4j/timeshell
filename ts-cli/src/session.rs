@@ -3,14 +3,24 @@
 //! Handles creating, reading, and updating the shared memory state.
 
 use std::env;
-use std::fs::{File, OpenOptions};
-use std::io::Write;
+use std::fs::{self, File, OpenOptions};
+use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
 
 use memmap2::MmapMut;
 use ts_common::{TimeState, MAGIC_BYTES, STATE_VERSION};
 
 use crate::error::{Error, Result};
+
+/// Information about an active timeshell session
+#[derive(Debug, Clone)]
+pub struct ActiveSession {
+    pub session_id: String,
+    pub shm_path: PathBuf,
+    pub preload_lib: String,
+    pub fake_time_desc: String,
+    pub is_static: bool,
+}
 
 /// Environment variable for shared memory path
 pub const SHM_PATH_ENV: &str = "TIMESHELL_SHM_PATH";
@@ -130,4 +140,76 @@ pub fn get_monotonic_time() -> (i64, u32) {
 /// Clean up a session's shared memory file
 pub fn cleanup_session(shm_path: &PathBuf) {
     let _ = std::fs::remove_file(shm_path);
+}
+
+/// Get the state directory for timeshell
+fn get_state_dir() -> PathBuf {
+    let base = env::var("XDG_STATE_HOME")
+        .unwrap_or_else(|_| {
+            let home = env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
+            format!("{}/.local/state", home)
+        });
+    PathBuf::from(base).join("timeshell")
+}
+
+/// Get the path to the active session file
+fn get_active_session_path() -> PathBuf {
+    get_state_dir().join("active")
+}
+
+/// Register a session as the active session
+pub fn register_active_session(session: &ActiveSession) -> Result<()> {
+    let state_dir = get_state_dir();
+    fs::create_dir_all(&state_dir)
+        .map_err(|e| Error::SessionCreate(format!("Failed to create state dir: {}", e)))?;
+
+    let active_path = get_active_session_path();
+    let mut file = File::create(&active_path)
+        .map_err(|e| Error::SessionCreate(format!("Failed to create active session file: {}", e)))?;
+
+    writeln!(file, "{}", session.session_id)
+        .and_then(|_| writeln!(file, "{}", session.shm_path.display()))
+        .and_then(|_| writeln!(file, "{}", session.preload_lib))
+        .and_then(|_| writeln!(file, "{}", session.fake_time_desc))
+        .and_then(|_| writeln!(file, "{}", session.is_static))
+        .map_err(|e| Error::SessionCreate(format!("Failed to write active session: {}", e)))?;
+
+    Ok(())
+}
+
+/// Unregister the active session
+pub fn unregister_active_session() {
+    let _ = fs::remove_file(get_active_session_path());
+}
+
+/// Get the currently active session, if any
+pub fn get_active_session() -> Option<ActiveSession> {
+    let active_path = get_active_session_path();
+    let file = File::open(&active_path).ok()?;
+    let reader = BufReader::new(file);
+    let mut lines = reader.lines();
+
+    let session_id = lines.next()?.ok()?;
+    let shm_path = PathBuf::from(lines.next()?.ok()?);
+    let preload_lib = lines.next()?.ok()?;
+    let fake_time_desc = lines.next()?.ok()?;
+    let is_static = lines.next()?.ok()?.parse().ok()?;
+
+    if !shm_path.exists() {
+        unregister_active_session();
+        return None;
+    }
+
+    Some(ActiveSession {
+        session_id,
+        shm_path,
+        preload_lib,
+        fake_time_desc,
+        is_static,
+    })
+}
+
+/// Check if we're already inside a timeshell session
+pub fn is_in_session() -> bool {
+    env::var(SESSION_ID_ENV).is_ok()
 }

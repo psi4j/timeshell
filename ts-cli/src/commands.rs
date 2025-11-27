@@ -9,8 +9,9 @@ use ts_common::{calculate_fake_time, TimeSpec, TimeState};
 use crate::error::{Error, Result};
 use crate::parse::parse_datetime;
 use crate::session::{
-    cleanup_session, create_session, get_monotonic_time, read_current_session,
-    update_session, SESSION_ID_ENV, SHM_PATH_ENV,
+    cleanup_session, create_session, get_active_session, get_monotonic_time,
+    read_current_session, register_active_session, unregister_active_session,
+    update_session, ActiveSession, SESSION_ID_ENV, SHM_PATH_ENV,
 };
 
 /// Start a new timeshell session
@@ -28,6 +29,19 @@ pub fn start_shell(datetime: &str, is_static: bool, run_command: Option<&str>) -
 
     let preload_lib = find_preload_library()?;
 
+    let target_time = Local.timestamp_opt(fake_sec, fake_nsec).single()
+        .ok_or_else(|| Error::DateTimeParse("Invalid timestamp".to_string()))?;
+    let time_desc = target_time.format("%Y-%m-%d %H:%M:%S").to_string();
+
+    let active_session = ActiveSession {
+        session_id: session_id.clone(),
+        shm_path: shm_path.clone(),
+        preload_lib: preload_lib.clone(),
+        fake_time_desc: time_desc.clone(),
+        is_static,
+    };
+    register_active_session(&active_session)?;
+
     let shell = env::var("SHELL").unwrap_or_else(|_| "/bin/sh".to_string());
 
     let mut cmd = if let Some(run_cmd) = run_command {
@@ -42,17 +56,16 @@ pub fn start_shell(datetime: &str, is_static: bool, run_command: Option<&str>) -
         .env(SHM_PATH_ENV, shm_path.to_str().unwrap())
         .env(SESSION_ID_ENV, &session_id);
 
-    let target_time = Local.timestamp_opt(fake_sec, fake_nsec).single()
-        .ok_or_else(|| Error::DateTimeParse("Invalid timestamp".to_string()))?;
     eprintln!(
         "timeshell: Starting {} session at {}",
         if is_static { "static" } else { "running" },
-        target_time.format("%Y-%m-%d %H:%M:%S")
+        time_desc
     );
 
     let status = cmd.status()?;
 
     cleanup_session(&shm_path);
+    unregister_active_session();
     eprintln!("timeshell: Session ended");
 
     if !status.success() {
@@ -130,8 +143,67 @@ pub fn status() -> Result<()> {
     Ok(())
 }
 
+/// Attach to an existing timeshell session
+pub fn attach() -> Result<()> {
+    let session = get_active_session()
+        .ok_or_else(|| Error::Other("No active timeshell session found".to_string()))?;
+
+    let shell = env::var("SHELL").unwrap_or_else(|_| "/bin/sh".to_string());
+
+    let mut cmd = Command::new(&shell);
+    cmd.env("LD_PRELOAD", &session.preload_lib)
+        .env(SHM_PATH_ENV, session.shm_path.to_str().unwrap())
+        .env(SESSION_ID_ENV, &session.session_id);
+
+    eprintln!(
+        "timeshell: Attaching to {} session at {}",
+        if session.is_static { "static" } else { "running" },
+        session.fake_time_desc
+    );
+
+    let status = cmd.status()?;
+
+    if !status.success() {
+        std::process::exit(status.code().unwrap_or(1));
+    }
+
+    Ok(())
+}
+
+/// Check for an active session and prompt to attach
+/// Returns true if user chose to attach (and we handled it), false otherwise
+pub fn check_and_offer_attach() -> Result<bool> {
+    if crate::session::is_in_session() {
+        return Ok(false);
+    }
+
+    if let Some(session) = get_active_session() {
+        eprintln!(
+            "timeshell: Active session found ({} at {})",
+            if session.is_static { "static" } else { "running" },
+            session.fake_time_desc
+        );
+        eprint!("Attach to it? [Y/n] ");
+
+        // Flush stderr to ensure prompt is shown
+        use std::io::Write;
+        std::io::stderr().flush().ok();
+
+        let mut input = String::new();
+        std::io::stdin().read_line(&mut input).ok();
+        let input = input.trim().to_lowercase();
+
+        if input.is_empty() || input == "y" || input == "yes" {
+            attach()?;
+            return Ok(true);
+        }
+    }
+
+    Ok(false)
+}
+
 /// Find the preload library
-fn find_preload_library() -> Result<String> {
+pub fn find_preload_library() -> Result<String> {
     let candidates = [
         {
             let exe = env::current_exe().ok();

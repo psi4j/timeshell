@@ -47,6 +47,9 @@ enum Commands {
 
     /// Show session status
     Status,
+
+    /// Attach to an existing timeshell session
+    Attach,
 }
 
 fn main() -> Result<()> {
@@ -57,14 +60,19 @@ fn main() -> Result<()> {
         Some(Commands::Set { datetime }) => commands::set(&datetime),
         Some(Commands::Now) => commands::now(),
         Some(Commands::Status) => commands::status(),
+        Some(Commands::Attach) => commands::attach(),
         None => {
             if let Some(datetime) = cli.datetime {
                 commands::start_shell(&datetime, cli.r#static, cli.run_command.as_deref())
             } else {
-                use clap::CommandFactory;
-                Cli::command().print_help()?;
-                println!();
-                Ok(())
+                if commands::check_and_offer_attach()? {
+                    Ok(())
+                } else {
+                    use clap::CommandFactory;
+                    Cli::command().print_help()?;
+                    println!();
+                    Ok(())
+                }
             }
         }
     }
