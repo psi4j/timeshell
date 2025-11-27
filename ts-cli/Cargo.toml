@@ -9,6 +9,10 @@ license.workspace = true
 name = "ts"
 path = "src/main.rs"
 
+[[bin]]
+name = "timeshell"
+path = "src/main.rs"
+
 [dependencies]
 ts-common = { path = "../ts-common" }
 libc = { workspace = true }
