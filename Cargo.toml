@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "ts-common",
     "ts-preload",
+    "ts-cli",
 ]
 
 [workspace.package]

@@ -1,0 +1,18 @@
+[package]
+name = "ts-cli"
+description = "CLI for timeshell - a time manipulation shell for development"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "ts"
+path = "src/main.rs"
+
+[dependencies]
+ts-common = { path = "../ts-common" }
+libc = { workspace = true }
+memmap2 = { workspace = true }
+chrono = { workspace = true }
+clap = { workspace = true }
+thiserror = { workspace = true }

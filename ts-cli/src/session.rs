@@ -1,0 +1,133 @@
+//! Session management for timeshell.
+//!
+//! Handles creating, reading, and updating the shared memory state.
+
+use std::env;
+use std::fs::{File, OpenOptions};
+use std::io::Write;
+use std::path::PathBuf;
+
+use memmap2::MmapMut;
+use ts_common::{TimeState, MAGIC_BYTES, STATE_VERSION};
+
+use crate::error::{Error, Result};
+
+/// Environment variable for shared memory path
+pub const SHM_PATH_ENV: &str = "TIMESHELL_SHM_PATH";
+
+/// Environment variable for session ID
+pub const SESSION_ID_ENV: &str = "TIMESHELL_SESSION_ID";
+
+/// Generate a unique session ID
+pub fn generate_session_id() -> String {
+    use std::time::{SystemTime, UNIX_EPOCH};
+    let timestamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let pid = std::process::id();
+    format!("{}-{}", pid, timestamp)
+}
+
+/// Get the path for the shared memory file
+pub fn get_shm_path(session_id: &str) -> PathBuf {
+    let base = env::var("XDG_RUNTIME_DIR")
+        .unwrap_or_else(|_| "/dev/shm".to_string());
+    PathBuf::from(base).join(format!("timeshell-{}", session_id))
+}
+
+/// Create a new session with the given time state
+pub fn create_session(state: &TimeState) -> Result<(String, PathBuf)> {
+    let session_id = generate_session_id();
+    let shm_path = get_shm_path(&session_id);
+
+    let mut file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .open(&shm_path)
+        .map_err(|e| Error::SessionCreate(format!("Failed to create shm file: {}", e)))?;
+
+    let state_bytes = unsafe {
+        std::slice::from_raw_parts(
+            state as *const TimeState as *const u8,
+            std::mem::size_of::<TimeState>(),
+        )
+    };
+    file.write_all(state_bytes)
+        .map_err(|e| Error::SessionCreate(format!("Failed to write state: {}", e)))?;
+
+    Ok((session_id, shm_path))
+}
+
+/// Update an existing session's time state
+pub fn update_session(shm_path: &PathBuf, state: &TimeState) -> Result<()> {
+    let file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(shm_path)
+        .map_err(|e| Error::SessionCreate(format!("Failed to open shm file: {}", e)))?;
+
+    let mut mmap = unsafe {
+        MmapMut::map_mut(&file)
+            .map_err(|e| Error::SessionCreate(format!("Failed to mmap: {}", e)))?
+    };
+
+    let state_bytes = unsafe {
+        std::slice::from_raw_parts(
+            state as *const TimeState as *const u8,
+            std::mem::size_of::<TimeState>(),
+        )
+    };
+
+    mmap[..state_bytes.len()].copy_from_slice(state_bytes);
+    mmap.flush()
+        .map_err(|e| Error::SessionCreate(format!("Failed to flush mmap: {}", e)))?;
+
+    Ok(())
+}
+
+/// Read the current session state from environment
+pub fn read_current_session() -> Result<(PathBuf, TimeState)> {
+    let shm_path = env::var(SHM_PATH_ENV)
+        .map_err(|_| Error::NotInSession)?;
+    let shm_path = PathBuf::from(shm_path);
+
+    let file = File::open(&shm_path)
+        .map_err(|_| Error::NotInSession)?;
+
+    let mmap = unsafe {
+        memmap2::Mmap::map(&file)
+            .map_err(|_| Error::InvalidState)?
+    };
+
+    if mmap.len() < std::mem::size_of::<TimeState>() {
+        return Err(Error::InvalidState);
+    }
+
+    let state = unsafe { *(mmap.as_ptr() as *const TimeState) };
+
+    if state.magic != MAGIC_BYTES || state.version != STATE_VERSION {
+        return Err(Error::InvalidState);
+    }
+
+    Ok((shm_path, state))
+}
+
+/// Get the current CLOCK_MONOTONIC time
+pub fn get_monotonic_time() -> (i64, u32) {
+    let mut tp = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    unsafe {
+        libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut tp);
+    }
+    (tp.tv_sec, tp.tv_nsec as u32)
+}
+
+/// Clean up a session's shared memory file
+pub fn cleanup_session(shm_path: &PathBuf) {
+    let _ = std::fs::remove_file(shm_path);
+}
