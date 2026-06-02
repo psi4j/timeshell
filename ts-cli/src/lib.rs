@@ -7,8 +7,9 @@ mod error;
 mod session;
 mod parse;
 
+pub use error::Result;
+
 use clap::{Parser, Subcommand};
-use error::Result;
 
 #[derive(Parser)]
 #[command(name = "ts")]
@@ -52,7 +53,7 @@ enum Commands {
     Attach,
 }
 
-fn main() -> Result<()> {
+pub fn run() -> Result<()> {
     let cli = Cli::parse();
 
     match cli.command {
